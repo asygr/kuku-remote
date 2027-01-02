@@ -2762,7 +2762,10 @@ pub fn should_fallback_to_uac_after_service_core_ota_error(err: &str) -> bool {
 }
 
 #[cfg(any(target_os = "windows", test))]
-pub(crate) fn verify_windows_pe64_header(hdr: &[u8]) -> Result<(), String> {
+pub(crate) fn verify_windows_pe64_header_for_arch(
+    hdr: &[u8],
+    expected_arch: &str,
+) -> Result<(), String> {
     if hdr.len() < 64 || &hdr[0..2] != b"MZ" {
         return Err("ota_mz_header_invalid".to_owned());
     }
@@ -2774,10 +2777,22 @@ pub(crate) fn verify_windows_pe64_header(hdr: &[u8]) -> Result<(), String> {
         return Err("ota_pe_signature_invalid".to_owned());
     }
     let machine = u16::from_le_bytes([hdr[e_lfanew + 4], hdr[e_lfanew + 5]]);
-    if machine != 0x8664 {
-        return Err(format!("ota_pe_arch_mismatch: 0x{machine:04x}"));
+    let expected_machine: u16 = match expected_arch {
+        "aarch64" => 0xAA64, // IMAGE_FILE_MACHINE_ARM64
+        "x86_64" => 0x8664,  // IMAGE_FILE_MACHINE_AMD64
+        other => return Err(format!("ota_pe_unsupported_host_arch: {other}")),
+    };
+    if machine != expected_machine {
+        return Err(format!(
+            "ota_pe_arch_mismatch: expected 0x{expected_machine:04x} ({expected_arch}), got 0x{machine:04x}"
+        ));
     }
     Ok(())
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn verify_windows_pe64_header(hdr: &[u8]) -> Result<(), String> {
+    verify_windows_pe64_header_for_arch(hdr, std::env::consts::ARCH)
 }
 
 #[cfg(target_os = "windows")]
@@ -6870,40 +6885,52 @@ mod tests {
     }
 
     #[test]
-    fn windows_pe64_header_validation_accepts_x64_and_rejects_corrupt_or_wrong_arch() {
-        let mut pe = vec![0u8; 256];
-        pe[0..2].copy_from_slice(b"MZ");
-        pe[60..64].copy_from_slice(&0x80u32.to_le_bytes());
-        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
-        pe[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
-        assert!(verify_windows_pe64_header(&pe).is_ok());
+    fn windows_pe64_header_validation_accepts_x64_and_arm64_and_rejects_corrupt_or_wrong_arch() {
+        let mut pe_x64 = vec![0u8; 256];
+        pe_x64[0..2].copy_from_slice(b"MZ");
+        pe_x64[60..64].copy_from_slice(&0x80u32.to_le_bytes());
+        pe_x64[0x80..0x84].copy_from_slice(b"PE\0\0");
+        pe_x64[0x84..0x86].copy_from_slice(&0x8664u16.to_le_bytes());
+        assert!(verify_windows_pe64_header_for_arch(&pe_x64, "x86_64").is_ok());
+        assert!(verify_windows_pe64_header_for_arch(&pe_x64, "aarch64").is_err());
+
+        let mut pe_arm64 = pe_x64.clone();
+        pe_arm64[0x84..0x86].copy_from_slice(&0xAA64u16.to_le_bytes());
+        assert!(verify_windows_pe64_header_for_arch(&pe_arm64, "aarch64").is_ok());
+        assert!(verify_windows_pe64_header_for_arch(&pe_arm64, "x86_64").is_err());
+
+        // Host-arch convenience wrapper matches the host architecture (x86_64 or aarch64)
+        if std::env::consts::ARCH == "aarch64" {
+            assert!(verify_windows_pe64_header(&pe_arm64).is_ok());
+            assert!(verify_windows_pe64_header(&pe_x64).is_err());
+        } else if std::env::consts::ARCH == "x86_64" {
+            assert!(verify_windows_pe64_header(&pe_x64).is_ok());
+            assert!(verify_windows_pe64_header(&pe_arm64).is_err());
+        }
 
         // Truncated / non-MZ / invalid e_lfanew / bad PE signature
-        assert!(verify_windows_pe64_header(&pe[..16]).is_err());
-        let mut bad_mz = pe.clone();
+        assert!(verify_windows_pe64_header_for_arch(&pe_x64[..16], "x86_64").is_err());
+        let mut bad_mz = pe_x64.clone();
         bad_mz[0] = b'X';
-        assert!(verify_windows_pe64_header(&bad_mz).is_err());
+        assert!(verify_windows_pe64_header_for_arch(&bad_mz, "x86_64").is_err());
 
-        let mut bad_off = pe.clone();
+        let mut bad_off = pe_x64.clone();
         bad_off[60..64].copy_from_slice(&0x10u32.to_le_bytes());
-        assert!(verify_windows_pe64_header(&bad_off).is_err());
+        assert!(verify_windows_pe64_header_for_arch(&bad_off, "x86_64").is_err());
 
-        let mut oob_off = pe.clone();
+        let mut oob_off = pe_x64.clone();
         oob_off[60..64].copy_from_slice(&0x1000u32.to_le_bytes());
-        assert!(verify_windows_pe64_header(&oob_off).is_err());
+        assert!(verify_windows_pe64_header_for_arch(&oob_off, "x86_64").is_err());
 
-        let mut bad_pe = pe.clone();
+        let mut bad_pe = pe_x64.clone();
         bad_pe[0x80..0x84].copy_from_slice(b"NE\0\0");
-        assert!(verify_windows_pe64_header(&bad_pe).is_err());
+        assert!(verify_windows_pe64_header_for_arch(&bad_pe, "x86_64").is_err());
 
-        // Wrong architectures (x86 0x014c, ARM64 0xaa64)
-        let mut x86 = pe.clone();
+        // Legacy 32-bit x86 (0x014c) rejected on both x86_64 and aarch64
+        let mut x86 = pe_x64;
         x86[0x84..0x86].copy_from_slice(&0x014cu16.to_le_bytes());
-        assert!(verify_windows_pe64_header(&x86).is_err());
-
-        let mut arm64 = pe;
-        arm64[0x84..0x86].copy_from_slice(&0xaa64u16.to_le_bytes());
-        assert!(verify_windows_pe64_header(&arm64).is_err());
+        assert!(verify_windows_pe64_header_for_arch(&x86, "x86_64").is_err());
+        assert!(verify_windows_pe64_header_for_arch(&x86, "aarch64").is_err());
     }
 
     #[test]

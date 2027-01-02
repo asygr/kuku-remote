@@ -5944,6 +5944,23 @@ pub fn is_lite_edition() -> bool {
     LITE_EDITION.load(std::sync::atomic::Ordering::Acquire)
 }
 
+pub const fn windows_update_platform_slot_for_arch(arch: &str) -> &'static str {
+    if arch.len() == 7 {
+        let b = arch.as_bytes();
+        if b[0] == b'a'
+            && b[1] == b'a'
+            && b[2] == b'r'
+            && b[3] == b'c'
+            && b[4] == b'h'
+            && b[5] == b'6'
+            && b[6] == b'4'
+        {
+            return "win-arm64";
+        }
+    }
+    "win-x64"
+}
+
 pub const fn macos_update_platform_slot_for_arch(arch: &str) -> &'static str {
     if arch.len() == 6 {
         let b = arch.as_bytes();
@@ -6065,7 +6082,7 @@ pub fn update_platform_slot_for_linux_kind(
         return lite_platform_slot_for_base(base);
     }
     match os {
-        "windows" => "win-x64",
+        "windows" => windows_update_platform_slot_for_arch(arch),
         "linux" => linux_update_platform_slot_for_arch_and_kind(arch, linux_kind),
         _ => macos_update_platform_slot_for_arch(arch),
     }
@@ -9429,6 +9446,8 @@ mod tests {
     fn desktop_update_platform_slots_map_full_and_lite_editions() {
         assert_eq!(update_platform_slot_for("windows", "x86_64", false), "win-x64");
         assert_eq!(update_platform_slot_for("windows", "x86_64", true), "win-x64-lite");
+        assert_eq!(update_platform_slot_for("windows", "aarch64", false), "win-arm64");
+        assert_eq!(update_platform_slot_for("windows", "aarch64", true), "win-x64-lite");
 
         assert_eq!(update_platform_slot_for("macos", "aarch64", false), "darwin-arm64");
         assert_eq!(update_platform_slot_for("macos", "aarch64", true), "darwin-arm64-lite");

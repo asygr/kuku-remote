@@ -26,6 +26,7 @@ import {
 import {
   TouchKeymapInputArbitrator,
   TouchKeymapMacroRunner,
+  advanceViewportCameraDrag,
   clampControlCenter,
   computeControlRadiusPx,
   controlPercentToPx,
@@ -35,6 +36,7 @@ import {
   solveRadialSectorIndex,
   type TouchKeymapBounds,
   type TouchKeymapInputSink,
+  type ViewportPointerState,
 } from "../utils/touchKeymapRuntime";
 import type {
   TouchKeymapControl,
@@ -346,21 +348,7 @@ export function TouchKeymapOverlay({
   const lockedControlsRef = useRef<Set<string>>(new Set());
   const activePointersRef = useRef<Map<number, ActivePointerBinding>>(new Map());
   const halfCapturePointersRef = useRef<Map<number, ActivePointerBinding>>(new Map());
-  const viewportPointersRef = useRef<
-    Map<
-      number,
-      {
-        lastX: number;
-        lastY: number;
-        startX: number;
-        startY: number;
-        allowCameraDrag: boolean;
-        forwardDirectTouch: boolean;
-        forwardDirectTap: boolean;
-        dragged: boolean;
-      }
-    >
-  >(new Map());
+  const viewportPointersRef = useRef<Map<number, ViewportPointerState>>(new Map());
   const handleControlUpRef = useRef<((pointerId: number) => void) | null>(null);
   const pillDragRef = useRef<{
     pointerId: number;
@@ -888,25 +876,11 @@ export function TouchKeymapOverlay({
 
   const updateViewportPointer = (
     e: ReactPointerEvent<HTMLDivElement>,
-    vp: {
-      lastX: number;
-      lastY: number;
-      startX: number;
-      startY: number;
-      allowCameraDrag: boolean;
-      dragged: boolean;
-    }
+    vp: ViewportPointerState
   ) => {
-    if (!vp.allowCameraDrag) return;
-    const rawDx = e.clientX - vp.lastX;
-    const rawDy = e.clientY - vp.lastY;
-    if (!vp.dragged && Math.hypot(e.clientX - vp.startX, e.clientY - vp.startY) <= 6) {
-      return;
-    }
-    vp.dragged = true;
-    vp.lastX = e.clientX;
-    vp.lastY = e.clientY;
-    const { dx, dy } = computeToggleMoveDelta(rawDx, rawDy, cssRotRef.current);
+    const delta = advanceViewportCameraDrag(vp, e.clientX, e.clientY, e.type);
+    if (!delta) return;
+    const { dx, dy } = computeToggleMoveDelta(delta.rawDx, delta.rawDy, cssRotRef.current);
     const vc = planRef.current.viewportControl;
     const cam = callbacksRef.current.cameraSens;
     arbitratorRef.current?.emitRelativeMouseDrag(dx * vc.sensX * cam, dy * vc.sensY * cam);
@@ -933,7 +907,7 @@ export function TouchKeymapOverlay({
       return;
     }
     const vp = viewportPointersRef.current.get(e.pointerId);
-    if (vp) updateViewportPointer(e, vp);
+    if (vp && e.type === "pointerup") updateViewportPointer(e, vp);
     viewportPointersRef.current.delete(e.pointerId);
     if (vp?.forwardDirectTouch) {
       callbacksRef.current.onCanvasPointer?.("up", e);

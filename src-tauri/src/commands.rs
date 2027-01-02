@@ -53,7 +53,7 @@ pub use kuku_remote_backend::ops::{
     reconfigure_private_cloud_standby, resolve_preferred_self_hosted_relay,
     resolve_preferred_self_hosted_relay_from_parts, stop_all_agent_sessions_inner,
     sync_account_from_cloud_handle, sync_cloud_mesh_registration_inner,
-    try_auto_restore_agent_hosting,
+    try_auto_restore_agent_hosting, windows_update_platform_slot_for_arch,
 };
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub use kuku_remote_backend::ops::is_non_recoverable_ota_security_error;
@@ -17089,6 +17089,8 @@ mod tests {
     fn macos_update_platform_slot_distinguishes_intel_x64_and_apple_silicon_arm64() {
         assert_eq!(macos_update_platform_slot_for_arch("x86_64"), "darwin-x64");
         assert_eq!(macos_update_platform_slot_for_arch("aarch64"), "darwin-arm64");
+        assert_eq!(windows_update_platform_slot_for_arch("x86_64"), "win-x64");
+        assert_eq!(windows_update_platform_slot_for_arch("aarch64"), "win-arm64");
         assert_eq!(linux_update_platform_slot_for_arch("x86_64"), "linux-x64");
         assert_eq!(linux_update_platform_slot_for_arch("aarch64"), "linux-arm64");
     }

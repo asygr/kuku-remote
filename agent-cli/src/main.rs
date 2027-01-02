@@ -183,6 +183,26 @@ impl AgentDaemonConfig {
         self.allow_port_mapping && normalize_port_mapping_scope(&self.port_mapping_scope) != "disabled"
     }
 
+    /// Enables AI MCP automation (`--allow-mcp` / Cloud enrollment `allow_mcp`) and aligns
+    /// `mcp_allow_file_write` with `mcp_allow_terminal_exec` (`docs/11` §5.1 & §10.1).
+    ///
+    /// When `mcp_allow_terminal_exec` is `true` (default on headless Linux), arbitrary shell
+    /// execution already implies filesystem write capability, so aligning `mcp_allow_file_write`
+    /// ensures `kuku remote cp` / `kuku_fs_upload` works out of the box without `MCP_SCOPE_DENIED`.
+    /// Read-only MCP profiles (`mcp_allow_terminal_exec = false`) keep `mcp_allow_file_write = false`.
+    pub fn apply_allow_mcp_flag(&mut self) -> bool {
+        let mut changed = false;
+        if !self.mcp_allowed {
+            self.mcp_allowed = true;
+            changed = true;
+        }
+        if self.mcp_allow_terminal_exec && !self.mcp_allow_file_write {
+            self.mcp_allow_file_write = true;
+            changed = true;
+        }
+        changed
+    }
+
     pub fn wol_registration_tuple(&self) -> (bool, Vec<String>, Vec<String>) {
         if !self.wol_enabled || !self.wol_bios_confirmed {
             return (false, Vec::new(), Vec::new());
@@ -2214,10 +2234,10 @@ fn print_usage() {
     eprintln!(
         "kuku-remote-agent v{} — Headless E2EE Remote Terminal & MCP Server Agent\n\n\
          USAGE:\n\
-           kuku-remote-agent daemon [--data-dir <dir>] [--name <name>] [--port <u16>] [--fs-scope user_home|full_filesystem] [--allow-mcp]\n\
+           kuku-remote-agent daemon [--data-dir <dir>] [--name <name>] [--port <u16>] [--fs-scope user_home|full_filesystem] [--allow-mcp] [--allow-mcp-write] [--no-mcp-write]\n\
            kuku-remote-agent set-pin [--data-dir <dir>] [--stdin | --pin <code> | --clear]\n\
-           kuku-remote-agent bind | login [--data-dir <dir>] [--name <name>] [--token <kkenr_...>] [--allow-mcp] [--cloud-url <url>] [--email <email> [--password-stdin]]\n\
-           kuku-remote-agent enroll [--token] <kkenr_...> [--data-dir <dir>] [--name <name>] [--allow-mcp] [--cloud-url <url>]\n\
+           kuku-remote-agent bind | login [--data-dir <dir>] [--name <name>] [--token <kkenr_...>] [--allow-mcp] [--allow-mcp-write] [--no-mcp-write] [--cloud-url <url>] [--email <email> [--password-stdin]]\n\
+           kuku-remote-agent enroll [--token] <kkenr_...> [--data-dir <dir>] [--name <name>] [--allow-mcp] [--allow-mcp-write] [--no-mcp-write] [--cloud-url <url>]\n\
            kuku-remote-agent private-relay [--data-dir <dir>] --ws-url <ws://host:port> [--key <access_key>]\n\
            kuku-remote-agent status | --status [--data-dir <dir>] [--json]\n\
            kuku-remote-agent doctor | --doctor [--data-dir <dir>] [--json]\n\
@@ -2390,6 +2410,8 @@ async fn run_cli(subcmd: &str, rest: &[String], data_dir: &Path) -> Result<(), S
             let mut enroll_token = String::new();
             let mut custom_name: Option<String> = None;
             let mut allow_mcp_flag = false;
+            let mut allow_mcp_write_flag = false;
+            let mut no_mcp_write_flag = false;
             let mut j = 0usize;
             while j < rest.len() {
                 match rest[j].as_str() {
@@ -2416,6 +2438,14 @@ async fn run_cli(subcmd: &str, rest: &[String], data_dir: &Path) -> Result<(), S
                         allow_mcp_flag = true;
                         j += 1;
                     }
+                    "--allow-mcp-write" => {
+                        allow_mcp_write_flag = true;
+                        j += 1;
+                    }
+                    "--no-mcp-write" => {
+                        no_mcp_write_flag = true;
+                        j += 1;
+                    }
                     "--data-dir" if j + 1 < rest.len() => {
                         j += 2;
                     }
@@ -2432,7 +2462,7 @@ async fn run_cli(subcmd: &str, rest: &[String], data_dir: &Path) -> Result<(), S
             }
             if subcmd == "enroll" && enroll_token.is_empty() {
                 return Err(
-                    "usage: kuku-remote-agent enroll [--token] <kkenr_...> [--name <name>] [--allow-mcp]"
+                    "usage: kuku-remote-agent enroll [--token] <kkenr_...> [--name <name>] [--allow-mcp] [--allow-mcp-write] [--no-mcp-write]"
                         .to_owned(),
                 );
             }
@@ -2441,7 +2471,14 @@ async fn run_cli(subcmd: &str, rest: &[String], data_dir: &Path) -> Result<(), S
                 cfg.host_name = nm;
             }
             if allow_mcp_flag {
+                cfg.apply_allow_mcp_flag();
+            }
+            if allow_mcp_write_flag {
                 cfg.mcp_allowed = true;
+                cfg.mcp_allow_file_write = true;
+            }
+            if no_mcp_write_flag {
+                cfg.mcp_allow_file_write = false;
             }
             cfg.save_atomic(data_dir)?;
 
@@ -2465,7 +2502,10 @@ async fn run_cli(subcmd: &str, rest: &[String], data_dir: &Path) -> Result<(), S
                     cfg.host_name = preset;
                 }
                 if redeemed.allow_mcp {
-                    cfg.mcp_allowed = true;
+                    cfg.apply_allow_mcp_flag();
+                    if no_mcp_write_flag {
+                        cfg.mcp_allow_file_write = false;
+                    }
                 }
                 ensure_bootstrap_pin_sealed(data_dir, &mut cfg)?;
                 save_cloud_session(
@@ -3719,8 +3759,8 @@ fn spawn_server_cloud_mesh(
     )
 }
 
-async fn run_daemon(rest: &[String], data_dir: &Path) -> Result<(), String> {
-    let mut cfg = AgentDaemonConfig::load_or_init(data_dir)?;
+/// Applies `kuku-remote-agent daemon` CLI overrides onto `cfg` and reports whether `cfg` changed.
+fn apply_daemon_cli_args(cfg: &mut AgentDaemonConfig, rest: &[String]) -> Result<bool, String> {
     let mut changed = false;
     let mut j = 0usize;
     while j < rest.len() {
@@ -3728,16 +3768,22 @@ async fn run_daemon(rest: &[String], data_dir: &Path) -> Result<(), String> {
             "--name" if j + 1 < rest.len() => {
                 let nm = rest[j + 1].trim();
                 if !nm.is_empty() {
-                    cfg.host_name = nm.chars().take(64).collect();
-                    changed = true;
+                    let next_name: String = nm.chars().take(64).collect();
+                    if cfg.host_name != next_name {
+                        cfg.host_name = next_name;
+                        changed = true;
+                    }
                 }
                 j += 2;
             }
             "--port" if j + 1 < rest.len() => {
-                cfg.krp_port = rest[j + 1]
+                let next_port = rest[j + 1]
                     .parse::<u16>()
                     .map_err(|_| "invalid --port value".to_owned())?;
-                changed = true;
+                if cfg.krp_port != next_port {
+                    cfg.krp_port = next_port;
+                    changed = true;
+                }
                 j += 2;
             }
             "--fs-scope" if j + 1 < rest.len() => {
@@ -3748,19 +3794,31 @@ async fn run_daemon(rest: &[String], data_dir: &Path) -> Result<(), String> {
                             .to_owned(),
                     );
                 }
-                cfg.filesystem_scope = sc.to_owned();
-                changed = true;
+                if cfg.filesystem_scope != sc {
+                    cfg.filesystem_scope = sc.to_owned();
+                    changed = true;
+                }
                 j += 2;
             }
             "--allow-mcp" => {
-                cfg.mcp_allowed = true;
-                changed = true;
+                if cfg.apply_allow_mcp_flag() {
+                    changed = true;
+                }
                 j += 1;
             }
             "--allow-mcp-write" => {
-                cfg.mcp_allowed = true;
-                cfg.mcp_allow_file_write = true;
-                changed = true;
+                if !cfg.mcp_allowed || !cfg.mcp_allow_file_write {
+                    cfg.mcp_allowed = true;
+                    cfg.mcp_allow_file_write = true;
+                    changed = true;
+                }
+                j += 1;
+            }
+            "--no-mcp-write" => {
+                if cfg.mcp_allow_file_write {
+                    cfg.mcp_allow_file_write = false;
+                    changed = true;
+                }
                 j += 1;
             }
             "--port-mapping-scope" if j + 1 < rest.len() => {
@@ -3771,15 +3829,23 @@ async fn run_daemon(rest: &[String], data_dir: &Path) -> Result<(), String> {
                             .to_owned(),
                     );
                 }
-                cfg.allow_port_mapping = sc != "disabled";
-                cfg.port_mapping_scope = sc.to_owned();
-                changed = true;
+                let next_allow = sc != "disabled";
+                if cfg.allow_port_mapping != next_allow || cfg.port_mapping_scope != sc {
+                    cfg.allow_port_mapping = next_allow;
+                    cfg.port_mapping_scope = sc.to_owned();
+                    changed = true;
+                }
                 j += 2;
             }
             _ => j += 1,
         }
     }
-    if changed {
+    Ok(changed)
+}
+
+async fn run_daemon(rest: &[String], data_dir: &Path) -> Result<(), String> {
+    let mut cfg = AgentDaemonConfig::load_or_init(data_dir)?;
+    if apply_daemon_cli_args(&mut cfg, rest)? {
         cfg.save_atomic(data_dir)?;
     }
 
@@ -4811,6 +4877,78 @@ mod tests {
         assert!(unknown_line.contains("active=unknown"));
         assert!(unknown_line.contains("enabled=unknown"));
         assert!(unknown_line.contains("systemctl status kuku-remote.service"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn allow_mcp_aligns_file_write_with_terminal_exec_and_preserves_readonly_overrides() {
+        let dir = std::env::temp_dir().join(format!(
+            "kuku-agent-cli-mcp-align-{}",
+            uuid::Uuid::new_v4()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+
+        // 1. Default config (`mcp_allow_terminal_exec = true`) + `--allow-mcp` enables `file_write`
+        let mut cfg = AgentDaemonConfig::load_or_init(&dir).unwrap();
+        assert!(!cfg.mcp_allowed);
+        assert!(cfg.mcp_allow_terminal_exec);
+        assert!(!cfg.mcp_allow_file_write);
+        assert!(apply_daemon_cli_args(&mut cfg, &["--allow-mcp".to_owned()]).unwrap());
+        assert!(cfg.mcp_allowed);
+        assert!(cfg.mcp_allow_file_write);
+        // Idempotent second invocation does not mark config dirty again
+        assert!(!apply_daemon_cli_args(&mut cfg, &["--allow-mcp".to_owned()]).unwrap());
+
+        let backend = HeadlessServerBackend::new(dir.clone(), cfg.clone()).unwrap();
+        assert!(backend.check_mcp_permission(true, "terminal_exec").is_ok());
+        assert!(backend.check_mcp_permission(true, "file_read").is_ok());
+        assert!(backend.check_mcp_permission(true, "file_write").is_ok());
+        let caps = backend.list_targets()[0]
+            .capabilities
+            .mcp
+            .clone()
+            .expect("headless server must advertise MCP capabilities");
+        assert!(caps.mcp_allowed);
+        assert!(caps.allow_terminal_exec);
+        assert!(caps.allow_file_read);
+        assert!(caps.allow_file_write);
+
+        // 2. Legacy server upgrading with `mcp_allowed=true, terminal_exec=true, file_write=false`
+        let mut legacy = cfg.clone();
+        legacy.mcp_allow_file_write = false;
+        assert!(apply_daemon_cli_args(&mut legacy, &["--allow-mcp".to_owned()]).unwrap());
+        assert!(legacy.mcp_allow_file_write);
+
+        // 3. Read-only MCP profile (`mcp_allow_terminal_exec = false`) keeps `file_write = false`
+        let mut readonly = AgentDaemonConfig {
+            mcp_allow_terminal_exec: false,
+            ..AgentDaemonConfig::default()
+        };
+        assert!(apply_daemon_cli_args(&mut readonly, &["--allow-mcp".to_owned()]).unwrap());
+        assert!(readonly.mcp_allowed);
+        assert!(!readonly.mcp_allow_terminal_exec);
+        assert!(!readonly.mcp_allow_file_write);
+        let ro_backend = HeadlessServerBackend::new(dir.clone(), readonly.clone()).unwrap();
+        assert!(ro_backend.check_mcp_permission(true, "file_read").is_ok());
+        assert!(ro_backend.check_mcp_permission(true, "file_write").is_err());
+
+        // Explicit `--allow-mcp-write` enables `file_write` even when `terminal_exec = false`
+        assert!(apply_daemon_cli_args(&mut readonly, &["--allow-mcp-write".to_owned()]).unwrap());
+        assert!(readonly.mcp_allow_file_write);
+
+        // 4. Explicit `--allow-mcp --no-mcp-write` keeps `terminal_exec = true` while disabling `file_write`
+        let mut no_write = AgentDaemonConfig::default();
+        assert!(
+            apply_daemon_cli_args(
+                &mut no_write,
+                &["--allow-mcp".to_owned(), "--no-mcp-write".to_owned()],
+            )
+            .unwrap()
+        );
+        assert!(no_write.mcp_allowed);
+        assert!(no_write.mcp_allow_terminal_exec);
+        assert!(!no_write.mcp_allow_file_write);
 
         let _ = fs::remove_dir_all(&dir);
     }

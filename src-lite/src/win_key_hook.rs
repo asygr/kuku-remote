@@ -96,7 +96,62 @@ fn modifier_bit_for_vk(canon_vk: u32) -> u8 {
 }
 
 #[cfg(any(target_os = "windows", test))]
-fn win32_vk_to_hid_usage(canon_vk: u32, flags: u32) -> Option<u16> {
+fn win32_scancode_to_hid_usage(scan_code: u32, flags: u32) -> Option<u16> {
+    if (flags & LLKHF_EXTENDED) != 0 {
+        return None;
+    }
+    Some(match scan_code & 0xFF {
+        0x02..=0x0A => 0x1E + ((scan_code & 0xFF) - 0x02) as u16, // Digit1..Digit9
+        0x0B => 0x27,                                             // Digit0
+        0x0C => 0x2D,                                             // Minus
+        0x0D => 0x2E,                                             // Equal
+        0x10 => 0x14,                                             // KeyQ
+        0x11 => 0x1A,                                             // KeyW
+        0x12 => 0x08,                                             // KeyE
+        0x13 => 0x15,                                             // KeyR
+        0x14 => 0x17,                                             // KeyT
+        0x15 => 0x1C,                                             // KeyY
+        0x16 => 0x18,                                             // KeyU
+        0x17 => 0x0C,                                             // KeyI
+        0x18 => 0x12,                                             // KeyO
+        0x19 => 0x13,                                             // KeyP
+        0x1A => 0x2F,                                             // BracketLeft
+        0x1B => 0x30,                                             // BracketRight
+        0x1E => 0x04,                                             // KeyA
+        0x1F => 0x16,                                             // KeyS
+        0x20 => 0x07,                                             // KeyD
+        0x21 => 0x09,                                             // KeyF
+        0x22 => 0x0A,                                             // KeyG
+        0x23 => 0x0B,                                             // KeyH
+        0x24 => 0x0D,                                             // KeyJ
+        0x25 => 0x0E,                                             // KeyK
+        0x26 => 0x0F,                                             // KeyL
+        0x27 => 0x33,                                             // Semicolon
+        0x28 => 0x34,                                             // Quote
+        0x29 => 0x35,                                             // Backquote
+        0x2B => 0x31,                                             // Backslash
+        0x2C => 0x1D,                                             // KeyZ
+        0x2D => 0x1B,                                             // KeyX
+        0x2E => 0x06,                                             // KeyC
+        0x2F => 0x19,                                             // KeyV
+        0x30 => 0x05,                                             // KeyB
+        0x31 => 0x11,                                             // KeyN
+        0x32 => 0x10,                                             // KeyM
+        0x33 => 0x36,                                             // Comma
+        0x34 => 0x37,                                             // Period
+        0x35 => 0x38,                                             // Slash
+        0x56 => 0x64,                                             // IntlBackslash
+        _ => return None,
+    })
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn win32_vk_to_hid_usage(canon_vk: u32, scan_code: u32, flags: u32) -> Option<u16> {
+    if !matches!(canon_vk, 0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C)
+        && let Some(hid) = win32_scancode_to_hid_usage(scan_code, flags)
+    {
+        return Some(hid);
+    }
     let ext = (flags & LLKHF_EXTENDED) != 0;
     Some(match canon_vk {
         0x41..=0x5A => 0x04 + (canon_vk - 0x41) as u16,
@@ -124,6 +179,7 @@ fn win32_vk_to_hid_usage(canon_vk: u32, flags: u32) -> Option<u16> {
         0xBC => 0x36,
         0xBE => 0x37,
         0xBF => 0x38,
+        0xE2 => 0x64,
         0x70..=0x7B => 0x3A + (canon_vk - 0x70) as u16,
         0x2C => 0x46,
         0x2D => 0x49,
@@ -149,11 +205,23 @@ fn win32_vk_to_hid_usage(canon_vk: u32, flags: u32) -> Option<u16> {
 }
 
 #[cfg(any(target_os = "windows", test))]
-#[derive(Default)]
 pub struct LiteWinKeyFilter {
     held_vks: [u64; 4],
     swallowed_vks: [u64; 4],
+    swallowed_hids: [u16; 256],
     phys_mods: u8,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl Default for LiteWinKeyFilter {
+    fn default() -> Self {
+        Self {
+            held_vks: [0; 4],
+            swallowed_vks: [0; 4],
+            swallowed_hids: [0; 256],
+            phys_mods: 0,
+        }
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -238,7 +306,14 @@ impl LiteWinKeyFilter {
         if !is_down {
             self.phys_mods = next_mods;
             if Self::clear(&mut self.swallowed_vks, vk) {
-                let emit = win32_vk_to_hid_usage(canon_vk, flags).map(|hid_usage| HookHidEvent {
+                let cached = self.swallowed_hids[vk];
+                self.swallowed_hids[vk] = 0;
+                let resolved = if cached != 0 {
+                    Some(cached)
+                } else {
+                    win32_vk_to_hid_usage(canon_vk, scan_code, flags)
+                };
+                let emit = resolved.map(|hid_usage| HookHidEvent {
                     hid_usage,
                     pressed: false,
                     modifiers: self.phys_mods,
@@ -260,7 +335,7 @@ impl LiteWinKeyFilter {
             return (false, None);
         }
 
-        let Some(hid_usage) = win32_vk_to_hid_usage(canon_vk, flags) else {
+        let Some(hid_usage) = win32_vk_to_hid_usage(canon_vk, scan_code, flags) else {
             self.phys_mods = next_mods;
             return (false, None);
         };
@@ -281,6 +356,7 @@ impl LiteWinKeyFilter {
         self.phys_mods = next_mods;
         if should_swallow {
             Self::set(&mut self.swallowed_vks, vk);
+            self.swallowed_hids[vk] = hid_usage;
             (
                 true,
                 Some(HookHidEvent {
@@ -300,12 +376,19 @@ impl LiteWinKeyFilter {
             if Self::clear(&mut self.swallowed_vks, vk as usize) {
                 let mod_bit = modifier_bit_for_vk(vk);
                 self.phys_mods &= !mod_bit;
+                let cached = self.swallowed_hids[vk as usize];
+                self.swallowed_hids[vk as usize] = 0;
                 let flags = if matches!(vk, 0xA3 | 0xA5) {
                     LLKHF_EXTENDED
                 } else {
                     0
                 };
-                if let Some(hid_usage) = win32_vk_to_hid_usage(vk, flags) {
+                let resolved = if cached != 0 {
+                    Some(cached)
+                } else {
+                    win32_vk_to_hid_usage(vk, 0, flags)
+                };
+                if let Some(hid_usage) = resolved {
                     out.push(HookHidEvent {
                         hid_usage,
                         pressed: false,
@@ -315,6 +398,7 @@ impl LiteWinKeyFilter {
             }
         }
         self.held_vks = [0; 4];
+        self.swallowed_hids = [0; 256];
         self.phys_mods = 0;
         out
     }
@@ -1059,5 +1143,19 @@ mod tests {
         assert!(should_prefer_null_hmod_on_retry(1));
         assert!(!should_prefer_null_hmod_on_retry(2));
         assert!(should_prefer_null_hmod_on_retry(3));
+    }
+
+    #[test]
+    fn azerty_physical_scancode_takes_precedence_over_layout_vk() {
+        let mut f = LiteWinKeyFilter::default();
+        // Win + French AZERTY 'A' (VK_A = 0x41, physical scan = 0x10 -> HID 0x14 KeyQ).
+        let (sw, _) = f.process_key(0x5B, 0x5B, LLKHF_EXTENDED, 0, true, true);
+        assert!(sw);
+        let (sw, ev) = f.process_key(0x41, 0x10, 0, 0, true, true);
+        assert!(sw);
+        assert_eq!(ev.unwrap().hid_usage, 0x14);
+        let drained = f.drain_swallowed_releases();
+        assert!(drained.iter().any(|e| e.hid_usage == 0x14 && !e.pressed));
+        assert!(!drained.iter().any(|e| e.hid_usage == 0x04));
     }
 }

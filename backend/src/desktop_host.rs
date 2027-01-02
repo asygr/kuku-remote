@@ -2546,7 +2546,7 @@ pub fn hid_usage_to_macos_keycode(usage: u16) -> Option<u16> {
         0x2E => 0x18, // =
         0x2F => 0x21, // [
         0x30 => 0x1E, // ]
-        0x31 => 0x2A, // \
+        0x31 | 0x32 => 0x2A, // \ / ISO Non-US '#'
         0x33 => 0x29, // ;
         0x34 => 0x27, // '
         0x35 => 0x32, // `
@@ -2596,6 +2596,7 @@ pub fn hid_usage_to_macos_keycode(usage: u16) -> Option<u16> {
         0x61 => 0x5C, // Keypad9
         0x62 => 0x52, // Keypad0
         0x63 => 0x41, // KeypadDecimal
+        0x64 => 0x0A, // ISO Section / IntlBackslash ('<' / '>' on French AZERTY & EU ISO)
         0x65 => 0x6E, // ContextualMenu
         0x67 => 0x51, // KeypadEquals (Apple Magic Keyboard with Numeric Keypad)
         0x68 => 0x69, // F13
@@ -2690,6 +2691,90 @@ pub fn hid_usage_to_windows_vk(usage: u16) -> Option<u16> {
         _ => return None,
     };
     Some(vk)
+}
+
+/// Maps layout-dependent physical USB HID Usage Page `0x07` keys (`A..Z`, `1..0`, OEM
+/// punctuation, and ISO 102nd key `IntlBackslash` `0x64`) to their canonical IBM PS/2 Set-1
+/// make scancode (all non-extended 1-byte scancodes).
+///
+/// Injecting these keys on Windows with `KEYEVENTF_SCANCODE` ensures the remote host OS
+/// translates each physical key through its active keyboard layout (e.g., French ISO AZERTY,
+/// German QWERTZ, Dvorak, Russian, or CJK IME) rather than forcing US-QWERTY virtual keys
+/// (GitHub #144).
+pub fn hid_usage_to_windows_layout_scancode(usage: u16) -> Option<u16> {
+    let scan = match usage {
+        0x04 => 0x1E,        // KeyA (AZERTY Q)
+        0x05 => 0x30,        // KeyB
+        0x06 => 0x2E,        // KeyC
+        0x07 => 0x20,        // KeyD
+        0x08 => 0x12,        // KeyE
+        0x09 => 0x21,        // KeyF
+        0x0A => 0x22,        // KeyG
+        0x0B => 0x23,        // KeyH
+        0x0C => 0x17,        // KeyI
+        0x0D => 0x24,        // KeyJ
+        0x0E => 0x25,        // KeyK
+        0x0F => 0x26,        // KeyL
+        0x10 => 0x32,        // KeyM (AZERTY , / ?)
+        0x11 => 0x31,        // KeyN
+        0x12 => 0x18,        // KeyO
+        0x13 => 0x19,        // KeyP
+        0x14 => 0x10,        // KeyQ (AZERTY A)
+        0x15 => 0x13,        // KeyR
+        0x16 => 0x1F,        // KeyS
+        0x17 => 0x14,        // KeyT
+        0x18 => 0x16,        // KeyU
+        0x19 => 0x2F,        // KeyV
+        0x1A => 0x11,        // KeyW (AZERTY Z)
+        0x1B => 0x2D,        // KeyX
+        0x1C => 0x15,        // KeyY
+        0x1D => 0x2C,        // KeyZ (AZERTY W)
+        0x1E => 0x02,        // Digit1 (AZERTY & / 1)
+        0x1F => 0x03,        // Digit2 (AZERTY é / 2 / ~)
+        0x20 => 0x04,        // Digit3 (AZERTY " / 3 / #)
+        0x21 => 0x05,        // Digit4 (AZERTY ' / 4 / {)
+        0x22 => 0x06,        // Digit5 (AZERTY ( / 5 / [)
+        0x23 => 0x07,        // Digit6 (AZERTY - / 6 / |)
+        0x24 => 0x08,        // Digit7 (AZERTY è / 7 / `)
+        0x25 => 0x09,        // Digit8 (AZERTY _ / 8 / \)
+        0x26 => 0x0A,        // Digit9 (AZERTY ç / 9 / ^)
+        0x27 => 0x0B,        // Digit0 (AZERTY à / 0 / @)
+        0x2D => 0x0C,        // Minus (AZERTY ) / ° / ])
+        0x2E => 0x0D,        // Equal (AZERTY = / + / })
+        0x2F => 0x1A,        // BracketLeft (AZERTY ^ / ¨)
+        0x30 => 0x1B,        // BracketRight (AZERTY $ / £ / ¤)
+        0x31 | 0x32 => 0x2B, // Backslash / ISO Non-US '#' (AZERTY * / µ)
+        0x33 => 0x27,        // Semicolon (AZERTY M)
+        0x34 => 0x28,        // Quote (AZERTY ù / %)
+        0x35 => 0x29,        // Backquote (AZERTY ²)
+        0x36 => 0x33,        // Comma (AZERTY ; / .)
+        0x37 => 0x34,        // Period (AZERTY : / /)
+        0x38 => 0x35,        // Slash (AZERTY ! / §)
+        0x64 => 0x56,        // IntlBackslash / ISO 102nd key (< / >)
+        _ => return None,
+    };
+    Some(scan)
+}
+
+/// Resolves `(w_vk, w_scan)` for a layout-dependent physical HID key on Windows when
+/// `KEYEVENTF_SCANCODE` injection is used.
+///
+/// `layout_vk_from_scancode` is the result of `MapVirtualKeyExW(phys_scan, MAPVK_VSC_TO_VK_EX, hkl)`
+/// against the foreground window's keyboard layout. Keeping the layout-resolved `w_vk` alongside
+/// `w_scan` + `KEYEVENTF_SCANCODE` satisfies both win32k layout translation (which uses `w_scan`
+/// under `KEYEVENTF_SCANCODE`) and VMware 26H1+ compatibility (BUG-D04-02).
+pub fn resolve_windows_hid_key_spec(
+    hid_usage: u16,
+    fallback_vk: u16,
+    layout_vk_from_scancode: u16,
+) -> Option<(u16, u16)> {
+    let phys_scan = hid_usage_to_windows_layout_scancode(hid_usage)?;
+    let w_vk = if layout_vk_from_scancode != 0 {
+        layout_vk_from_scancode
+    } else {
+        fallback_vk
+    };
+    Some((w_vk, phys_scan))
 }
 
 /// Maps Apple Magic Keyboard media / consumer HID usages to IOKit `NX_KEYTYPE_*` codes
@@ -4709,6 +4794,8 @@ mod tests {
     #[test]
     fn hid_usage_tables_map_letters_arrows_and_modifiers_on_macos_and_windows() {
         assert_eq!(hid_usage_to_macos_keycode(0x04), Some(0x00)); // A
+        assert_eq!(hid_usage_to_macos_keycode(0x32), Some(0x2A)); // ISO Non-US '#'
+        assert_eq!(hid_usage_to_macos_keycode(0x64), Some(0x0A)); // ISO IntlBackslash (< / >)
         assert_eq!(hid_usage_to_macos_keycode(0x28), Some(0x24)); // Enter
         assert_eq!(hid_usage_to_macos_keycode(0x58), Some(0x4C)); // KeypadEnter
         assert_eq!(hid_usage_to_macos_keycode(0x67), Some(0x51)); // KeypadEquals
@@ -4731,6 +4818,30 @@ mod tests {
         assert!(is_windows_extended_vk(0x2E, 0x4C)); // VK_DELETE
         assert!(is_windows_extended_vk(0x0D, 0x58)); // Numpad Enter is extended
         assert!(!is_windows_extended_vk(0x0D, 0x28)); // Main Enter is NOT extended
+
+        // GitHub #144: physical PS/2 Set-1 scancodes for ISO AZERTY / non-QWERTY layouts
+        assert_eq!(hid_usage_to_windows_layout_scancode(0x14), Some(0x10)); // KeyQ -> AZERTY A
+        assert_eq!(hid_usage_to_windows_layout_scancode(0x04), Some(0x1E)); // KeyA -> AZERTY Q
+        assert_eq!(hid_usage_to_windows_layout_scancode(0x1A), Some(0x11)); // KeyW -> AZERTY Z
+        assert_eq!(hid_usage_to_windows_layout_scancode(0x1D), Some(0x2C)); // KeyZ -> AZERTY W
+        assert_eq!(hid_usage_to_windows_layout_scancode(0x33), Some(0x27)); // Semicolon -> AZERTY M
+        assert_eq!(hid_usage_to_windows_layout_scancode(0x10), Some(0x32)); // KeyM -> AZERTY ,
+        assert_eq!(hid_usage_to_windows_layout_scancode(0x64), Some(0x56)); // IntlBackslash -> < / >
+        assert_eq!(hid_usage_to_windows_layout_scancode(0x32), Some(0x2B)); // ISO Non-US '#'
+        // Non-layout-dependent keys (Enter, Numpad, F-keys, Modifiers) stay on VK path
+        assert_eq!(hid_usage_to_windows_layout_scancode(0x28), None);
+        assert_eq!(hid_usage_to_windows_layout_scancode(0x59), None);
+        assert_eq!(hid_usage_to_windows_layout_scancode(0xE0), None);
+        // Under FR-FR HKL, physical KeyQ (0x14, scan 0x10) maps to VK_A (0x41), not VK_Q (0x51).
+        assert_eq!(
+            resolve_windows_hid_key_spec(0x14, 0x51, 0x41),
+            Some((0x41, 0x10))
+        );
+        // If MapVirtualKeyExW returns 0, gracefully fall back to fallback_vk while keeping phys scan.
+        assert_eq!(
+            resolve_windows_hid_key_spec(0x64, 0xE2, 0),
+            Some((0xE2, 0x56))
+        );
     }
 
     #[test]

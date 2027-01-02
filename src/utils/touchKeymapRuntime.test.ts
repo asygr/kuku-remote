@@ -3,6 +3,7 @@ import { createDefaultControl } from "./touchKeymapSchema.ts";
 import {
   TouchKeymapInputArbitrator,
   TouchKeymapMacroRunner,
+  advanceViewportCameraDrag,
   clampControlCenter,
   computeBitmaskDiff,
   computeControlRadiusPx,
@@ -15,6 +16,7 @@ import {
   type MacroScheduler,
   type TouchKeymapBounds,
   type TouchKeymapInputSink,
+  type ViewportPointerState,
 } from "./touchKeymapRuntime.ts";
 
 const NODE_TEST_SPEC: string = "node:test";
@@ -386,5 +388,49 @@ describe("touchKeymapRuntime", () => {
       width: 600,
       height: 340,
     });
+  });
+
+  it("separates tap vs camera drag and ignores pointercancel/lostpointercapture jumps (PR #143)", () => {
+    const mkVp = (allowCameraDrag = true): ViewportPointerState => ({
+      lastX: 200,
+      lastY: 150,
+      startX: 200,
+      startY: 150,
+      allowCameraDrag,
+      forwardDirectTouch: !allowCameraDrag,
+      forwardDirectTap: allowCameraDrag,
+      dragged: false,
+    });
+
+    // Small jitter <= 6px stays a tap (no camera drag emitted, dragged stays false).
+    const tapVp = mkVp(true);
+    assert.equal(advanceViewportCameraDrag(tapVp, 204, 153, "pointermove"), null);
+    assert.equal(tapVp.dragged, false);
+    assert.equal(advanceViewportCameraDrag(tapVp, 204, 153, "pointerup"), null);
+    assert.equal(tapVp.dragged, false);
+
+    // Drag > 6px transitions into camera drag and emits incremental deltas.
+    const dragVp = mkVp(true);
+    assert.deepEqual(advanceViewportCameraDrag(dragVp, 212, 150, "pointermove"), {
+      rawDx: 12,
+      rawDy: 0,
+    });
+    assert.equal(dragVp.dragged, true);
+    assert.deepEqual(advanceViewportCameraDrag(dragVp, 220, 165, "pointerup"), {
+      rawDx: 8,
+      rawDy: 15,
+    });
+
+    // pointercancel / lostpointercapture with reset (0, 0) coordinates must NEVER emit a camera whip.
+    const cancelVp = mkVp(true);
+    assert.equal(advanceViewportCameraDrag(cancelVp, 0, 0, "pointercancel"), null);
+    assert.equal(cancelVp.dragged, false);
+    assert.equal(advanceViewportCameraDrag(cancelVp, 0, 0, "lostpointercapture"), null);
+    assert.equal(cancelVp.dragged, false);
+
+    // Disabled camera drag never consumes drag deltas.
+    const noDragVp = mkVp(false);
+    assert.equal(advanceViewportCameraDrag(noDragVp, 300, 300, "pointermove"), null);
+    assert.equal(noDragVp.dragged, false);
   });
 });

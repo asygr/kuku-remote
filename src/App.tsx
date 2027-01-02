@@ -11722,7 +11722,9 @@ export default function App() {
         !isDedicatedSlotWindowRef.current &&
         ctrl &&
         alt &&
-        !meta
+        !meta &&
+        !nativeSwallowedModCodes.has("AltRight") &&
+        !heldHidUsagesRef.current.has("AltRight")
       ) {
         const tabs = stageWindowPayloadRef.current?.tabs ?? [];
         if (tabs.length > 1) {

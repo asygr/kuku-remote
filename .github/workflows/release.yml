@@ -10,7 +10,7 @@ on:
         description: "Release tag: 3-segment Stable (e.g. v0.1.9) or 4-segment Dev (e.g. v0.1.9.040)"
         required: true
       platforms:
-        description: "Comma-separated targets (all, ui, web-remote, core, lite, windows, windows-lite, macos, macos-lite, ios, linux, linux-lite, android, android-full, store, store-macos, store-windows, store-ios, store-android)"
+        description: "Comma-separated targets (all, ui, web-remote, core, lite, windows, windows-x64, windows-arm64, windows-lite, macos, macos-lite, ios, linux, linux-lite, android, android-full, store, store-macos, store-windows, store-ios, store-android)"
         required: false
         default: "all"
       store_seq:
@@ -54,6 +54,10 @@ jobs:
       want_ios: ${{ steps.meta.outputs.want_ios }}
       want_windows: ${{ steps.meta.outputs.want_windows }}
       want_core_windows: ${{ steps.meta.outputs.want_core_windows }}
+      want_windows_x64: ${{ steps.meta.outputs.want_windows_x64 }}
+      want_core_windows_x64: ${{ steps.meta.outputs.want_core_windows_x64 }}
+      want_windows_arm64: ${{ steps.meta.outputs.want_windows_arm64 }}
+      want_core_windows_arm64: ${{ steps.meta.outputs.want_core_windows_arm64 }}
       want_linux: ${{ steps.meta.outputs.want_linux }}
       want_core_linux: ${{ steps.meta.outputs.want_core_linux }}
       want_linux_arm64: ${{ steps.meta.outputs.want_linux_arm64 }}
@@ -128,7 +132,7 @@ jobs:
                   return "true"
               return "true" if any(n in t for n in names) else "false"
           store_only = explicit_store and not any(
-              x in t for x in ("all", "ui", "web-remote", "core", "lite", "macos", "macos-arm64", "macos-x64", "ios", "windows", "windows-lite", "linux", "linux-lite", "linux-arm64", "linux-arm64-lite", "android", "android-full")
+              x in t for x in ("all", "ui", "web-remote", "core", "lite", "macos", "macos-arm64", "macos-x64", "ios", "windows", "windows-x64", "windows-arm64", "windows-lite", "linux", "linux-lite", "linux-arm64", "linux-arm64-lite", "android", "android-full")
           )
           all_native = ("all" in t) or ({"macos", "ios", "windows", "linux", "android"} <= t)
           print(f"tag={tag}")
@@ -142,7 +146,7 @@ jobs:
           print(f"want_store_windows={has_store('store-windows')}")
           print(f"want_store_ios={has_store('store-ios')}")
           print(f"want_store_android={has_store('store-android')}")
-          print(f"want_ui={'false' if store_only else has('ui', 'macos', 'macos-arm64', 'macos-x64', 'core', 'core-macos', 'core-macos-arm64', 'core-macos-x64', 'windows', 'core-windows', 'linux', 'core-linux', 'linux-arm64', 'core-linux-arm64', 'android', 'android-full')}")
+          print(f"want_ui={'false' if store_only else has('ui', 'macos', 'macos-arm64', 'macos-x64', 'core', 'core-macos', 'core-macos-arm64', 'core-macos-x64', 'windows', 'windows-x64', 'windows-arm64', 'core-windows', 'core-windows-x64', 'core-windows-arm64', 'linux', 'core-linux', 'linux-arm64', 'core-linux-arm64', 'android', 'android-full')}")
           print(f"want_web_remote={has('web-remote')}")
           print(f"want_macos={has('macos')}")
           print(f"want_core_macos={has('macos', 'core', 'core-macos')}")
@@ -153,6 +157,10 @@ jobs:
           print(f"want_ios={has('ios')}")
           print(f"want_windows={has('windows')}")
           print(f"want_core_windows={has('windows', 'core', 'core-windows')}")
+          print(f"want_windows_x64={has('windows', 'windows-x64')}")
+          print(f"want_core_windows_x64={has('windows', 'windows-x64', 'core', 'core-windows', 'core-windows-x64')}")
+          print(f"want_windows_arm64={has('windows', 'windows-arm64')}")
+          print(f"want_core_windows_arm64={has('windows', 'windows-arm64', 'core', 'core-windows', 'core-windows-arm64')}")
           print(f"want_linux={has('linux')}")
           print(f"want_core_linux={has('linux', 'core', 'core-linux')}")
           print(f"want_linux_arm64={has('linux', 'linux-arm64')}")
@@ -160,8 +168,8 @@ jobs:
           print(f"want_android_all={has('android')}")
           print(f"want_android_full={has('android', 'android-full')}")
           print('android_flavors=["full","controller","agent"]' if has('android') == 'true' else 'android_flavors=["full"]')
-          print(f"want_lite={has('lite', 'windows-lite', 'linux-lite', 'linux-arm64-lite', 'macos-lite', 'macos-arm64-lite', 'macos-x64-lite', 'windows', 'macos', 'macos-arm64', 'macos-x64', 'linux', 'linux-arm64')}")
-          print(f"want_windows_lite={has('lite', 'windows-lite', 'windows')}")
+          print(f"want_lite={has('lite', 'windows-lite', 'linux-lite', 'linux-arm64-lite', 'macos-lite', 'macos-arm64-lite', 'macos-x64-lite', 'windows', 'windows-x64', 'macos', 'macos-arm64', 'macos-x64', 'linux', 'linux-arm64')}")
+          print(f"want_windows_lite={has('lite', 'windows-lite', 'windows', 'windows-x64')}")
           print(f"want_linux_lite={has('lite', 'linux-lite', 'linux')}")
           print(f"want_linux_arm64_lite={has('lite', 'linux-arm64-lite', 'linux', 'linux-arm64')}")
           print(f"want_macos_arm64_lite={has('lite', 'macos-lite', 'macos-arm64-lite', 'macos', 'macos-arm64')}")
@@ -511,7 +519,7 @@ jobs:
   build-windows-x64:
     name: Windows x64 (.exe + .msi + CorePatch)
     needs: gate-and-ui
-    if: needs.gate-and-ui.outputs.want_core_windows == 'true'
+    if: needs.gate-and-ui.outputs.want_core_windows_x64 == 'true'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -557,7 +565,7 @@ jobs:
           pnpm install --frozen-lockfile
           cargo build --release -p kuku-cli
           cp target/release/kuku.exe out/kuku-windows-x64.exe
-          if [[ "${{ needs.gate-and-ui.outputs.want_windows }}" == "true" ]]; then
+          if [[ "${{ needs.gate-and-ui.outputs.want_windows_x64 }}" == "true" ]]; then
             ./node_modules/.bin/tauri build --bundles nsis,msi -c '{"build":{"beforeBuildCommand":""}}'
             cp target/release/bundle/nsis/*.exe out/KuKu-Remote-windows-x64-setup.exe
             cp target/release/bundle/msi/*.msi out/KuKu-Remote-windows-x64.msi
@@ -569,6 +577,69 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: release-windows-x64
+          path: out/*
+
+  build-windows-arm64:
+    name: Windows 11 ARM64 (.exe + CorePatch)
+    needs: gate-and-ui
+    if: needs.gate-and-ui.outputs.want_core_windows_arm64 == 'true'
+    runs-on: windows-11-arm
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure Git credentials for private sibling repos (if configured)
+        shell: bash
+        env:
+          KUKU_OSS_READ_TOKEN: ${{ secrets.KUKU_OSS_READ_TOKEN }}
+        run: |
+          if [[ -n "${KUKU_OSS_READ_TOKEN:-}" ]]; then
+            git config --global url."https://x-access-token:${KUKU_OSS_READ_TOKEN}@github.com/kukuvm/".insteadOf "https://github.com/kukuvm/"
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: windows-arm64
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: shared-frontend-dist
+          path: dist
+
+      - name: Build KuKu Remote Windows 11 ARM64 (.exe & CorePatch)
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${{ needs.gate-and-ui.outputs.version }}"
+          echo "$VER" > VERSION
+          mkdir -p out
+
+          pnpm install --frozen-lockfile
+          cargo build --release --target aarch64-pc-windows-msvc -p kuku-cli
+          cp target/aarch64-pc-windows-msvc/release/kuku.exe out/kuku-windows-arm64.exe
+          if [[ "${{ needs.gate-and-ui.outputs.want_windows_arm64 }}" == "true" ]]; then
+            # Tauri v2 WiX (.msi) does not support aarch64-pc-windows-msvc; ship NSIS ARM64 installer (.exe)
+            ./node_modules/.bin/tauri build --target aarch64-pc-windows-msvc --bundles nsis -c '{"build":{"beforeBuildCommand":""}}'
+            cp target/aarch64-pc-windows-msvc/release/bundle/nsis/*.exe out/KuKu-Remote-windows-arm64-setup.exe
+          else
+            cargo build --release --target aarch64-pc-windows-msvc -p kuku-remote-app --features custom-protocol
+          fi
+          gzip -n -6 -c target/aarch64-pc-windows-msvc/release/kuku-remote-app.exe > "out/kuku-remote-core-win-arm64-${VER}.exe.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows-arm64
           path: out/*
 
   build-windows-lite:
@@ -1509,6 +1580,7 @@ jobs:
       - build-macos-x64
       - build-ios-arm64
       - build-windows-x64
+      - build-windows-arm64
       - build-windows-lite
       - build-linux-x64
       - build-linux-arm64
@@ -1526,6 +1598,7 @@ jobs:
         needs.build-macos-x64.result == 'success' ||
         needs.build-ios-arm64.result == 'success' ||
         needs.build-windows-x64.result == 'success' ||
+        needs.build-windows-arm64.result == 'success' ||
         needs.build-windows-lite.result == 'success' ||
         needs.build-linux-x64.result == 'success' ||
         needs.build-linux-arm64.result == 'success' ||
@@ -1542,6 +1615,7 @@ jobs:
           needs.build-macos-x64.result == 'skipped' &&
           needs.build-ios-arm64.result == 'skipped' &&
           needs.build-windows-x64.result == 'skipped' &&
+          needs.build-windows-arm64.result == 'skipped' &&
           needs.build-windows-lite.result == 'skipped' &&
           needs.build-linux-x64.result == 'skipped' &&
           needs.build-linux-arm64.result == 'skipped' &&

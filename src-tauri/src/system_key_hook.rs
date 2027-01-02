@@ -167,12 +167,83 @@ pub(crate) fn modifier_bit_for_vk(vk_code: u32, scan_code: u32, flags: u32) -> u
     }
 }
 
+/// Maps non-extended IBM PS/2 Set-1 physical make scancodes for layout-dependent main
+/// keyboard keys to W3C DOM `KeyboardEvent.code` identifiers.
+///
+/// Used first inside `win32_vk_to_dom_code` so shifted/AltGr chords intercepted by
+/// `WH_KEYBOARD_LL` on non-QWERTY layouts (e.g. French ISO AZERTY) emit the true physical key
+/// position matching WebView2's `KeyboardEvent.code` instead of layout-translated `vk_code`
+/// (GitHub #144).
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn win32_scancode_to_dom_code(scan_code: u32, flags: u32) -> Option<&'static str> {
+    if (flags & LLKHF_EXTENDED) != 0 {
+        return None;
+    }
+    let code = match scan_code & 0xFF {
+        0x02 => "Digit1",
+        0x03 => "Digit2",
+        0x04 => "Digit3",
+        0x05 => "Digit4",
+        0x06 => "Digit5",
+        0x07 => "Digit6",
+        0x08 => "Digit7",
+        0x09 => "Digit8",
+        0x0A => "Digit9",
+        0x0B => "Digit0",
+        0x0C => "Minus",
+        0x0D => "Equal",
+        0x10 => "KeyQ",
+        0x11 => "KeyW",
+        0x12 => "KeyE",
+        0x13 => "KeyR",
+        0x14 => "KeyT",
+        0x15 => "KeyY",
+        0x16 => "KeyU",
+        0x17 => "KeyI",
+        0x18 => "KeyO",
+        0x19 => "KeyP",
+        0x1A => "BracketLeft",
+        0x1B => "BracketRight",
+        0x1E => "KeyA",
+        0x1F => "KeyS",
+        0x20 => "KeyD",
+        0x21 => "KeyF",
+        0x22 => "KeyG",
+        0x23 => "KeyH",
+        0x24 => "KeyJ",
+        0x25 => "KeyK",
+        0x26 => "KeyL",
+        0x27 => "Semicolon",
+        0x28 => "Quote",
+        0x29 => "Backquote",
+        0x2B => "Backslash",
+        0x2C => "KeyZ",
+        0x2D => "KeyX",
+        0x2E => "KeyC",
+        0x2F => "KeyV",
+        0x30 => "KeyB",
+        0x31 => "KeyN",
+        0x32 => "KeyM",
+        0x33 => "Comma",
+        0x34 => "Period",
+        0x35 => "Slash",
+        0x56 => "IntlBackslash",
+        _ => return None,
+    };
+    Some(code)
+}
+
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn win32_vk_to_dom_code(
     vk_code: u32,
     scan_code: u32,
     flags: u32,
 ) -> Option<&'static str> {
+    if !matches!(vk_code, 0x10..=0x12 | 0xA0..=0xA5 | 0x5B | 0x5C)
+        && let Some(phys_code) = win32_scancode_to_dom_code(scan_code, flags)
+    {
+        return Some(phys_code);
+    }
     let ext = (flags & LLKHF_EXTENDED) != 0;
     let code = match vk_code {
         0x41 => "KeyA",
@@ -341,12 +412,19 @@ pub(crate) fn canonical_win_vk(vk_code: u32, scan_code: u32, flags: u32) -> u32 
 }
 
 #[cfg(any(target_os = "windows", test))]
-#[derive(Default)]
 pub(crate) struct WinSystemKeyFilter {
     pub(crate) phys_mods: u8,
     swallowed_vks: [u64; 4],
     held_vks: [u64; 4],
+    swallowed_dom_codes: [Option<&'static str>; 256],
     capture_bare_modifiers: bool,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl Default for WinSystemKeyFilter {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -367,6 +445,7 @@ impl WinSystemKeyFilter {
             phys_mods: 0,
             swallowed_vks: [0; 4],
             held_vks: [0; 4],
+            swallowed_dom_codes: [None; 256],
             capture_bare_modifiers: false,
         }
     }
@@ -379,6 +458,7 @@ impl WinSystemKeyFilter {
         self.phys_mods = 0;
         self.swallowed_vks = [0; 4];
         self.held_vks = [0; 4];
+        self.swallowed_dom_codes = [None; 256];
     }
 
     /// Seeds initial physical modifier state right after `SetWindowsHookExW` succeeds.
@@ -457,7 +537,10 @@ impl WinSystemKeyFilter {
                 Self::clear_bit(&mut self.held_vks, vk);
                 let mod_bit = modifier_bit_for_vk(vk as u32, 0, 0);
                 self.phys_mods &= !mod_bit;
-                if let Some(code) = win32_vk_to_dom_code(vk as u32, 0, 0) {
+                if let Some(code) = self.swallowed_dom_codes[vk]
+                    .take()
+                    .or_else(|| win32_vk_to_dom_code(vk as u32, 0, 0))
+                {
                     releases.push((code, self.phys_mods));
                 }
             }
@@ -490,7 +573,10 @@ impl WinSystemKeyFilter {
                     Self::clear_bit(&mut self.held_vks, vk);
                     let mod_bit = modifier_bit_for_vk(vk as u32, 0, 0);
                     self.phys_mods &= !mod_bit;
-                    if let Some(code) = win32_vk_to_dom_code(vk as u32, 0, 0) {
+                    if let Some(code) = self.swallowed_dom_codes[vk]
+                        .take()
+                        .or_else(|| win32_vk_to_dom_code(vk as u32, 0, 0))
+                    {
                         releases.push((code, self.phys_mods));
                     }
                 } else {
@@ -640,7 +726,9 @@ impl WinSystemKeyFilter {
         if !is_down {
             self.phys_mods = next_mods;
             if Self::clear_bit(&mut self.swallowed_vks, vk) {
-                let emit = win32_vk_to_dom_code(canon_vk, scan_code, flags)
+                let emit = self.swallowed_dom_codes[vk]
+                    .take()
+                    .or_else(|| win32_vk_to_dom_code(canon_vk, scan_code, flags))
                     .map(|code| (code, false, self.phys_mods));
                 return (true, emit);
             }
@@ -677,6 +765,7 @@ impl WinSystemKeyFilter {
         self.phys_mods = next_mods;
         if should_swallow {
             Self::set_bit(&mut self.swallowed_vks, vk);
+            self.swallowed_dom_codes[vk] = Some(code);
             (true, Some((code, was_held, effective_mods)))
         } else {
             (false, None)
@@ -5188,6 +5277,54 @@ mod tests {
         assert!(!should_suppress_win_hwnd_ime(true, false, 1234, 1234));
         assert!(!should_suppress_win_hwnd_ime(false, true, 1234, 1234));
         assert!(!should_suppress_win_hwnd_ime(true, true, 0, 0));
+    }
+
+    #[test]
+    fn win_key_hook_uses_physical_scancode_for_french_azerty_chords_and_drain() {
+        // GitHub #144: On French ISO AZERTY, physical top-left 'A' has VK_A (0x41) but
+        // physical PS/2 Set-1 scancode 0x10 ("KeyQ"); 'M' has VK_M (0x4D) and scan 0x27
+        // ("Semicolon"); '!'/'§' has VK_OEM_8 (0xDF) and scan 0x35 ("Slash"); ')'/']' has
+        // VK_OEM_4 (0xDB) and scan 0x0C ("Minus"); '<'/'>' has VK_OEM_102 (0xE2) and scan 0x56.
+        assert_eq!(win32_vk_to_dom_code(0x41, 0x10, 0), Some("KeyQ"));
+        assert_eq!(win32_vk_to_dom_code(0x51, 0x1E, 0), Some("KeyA"));
+        assert_eq!(win32_vk_to_dom_code(0x5A, 0x11, 0), Some("KeyW"));
+        assert_eq!(win32_vk_to_dom_code(0x57, 0x2C, 0), Some("KeyZ"));
+        assert_eq!(win32_vk_to_dom_code(0x4D, 0x27, 0), Some("Semicolon"));
+        assert_eq!(win32_vk_to_dom_code(0xBC, 0x32, 0), Some("KeyM"));
+        assert_eq!(win32_vk_to_dom_code(0xDF, 0x35, 0), Some("Slash"));
+        assert_eq!(win32_vk_to_dom_code(0xDB, 0x0C, 0), Some("Minus"));
+        assert_eq!(win32_vk_to_dom_code(0xE2, 0x56, 0), Some("IntlBackslash"));
+        // Synthetic fallback when scan_code == 0 still uses VK mapping.
+        assert_eq!(win32_vk_to_dom_code(0x41, 0, 0), Some("KeyA"));
+
+        let mut f = WinSystemKeyFilter::new();
+        // Shift + AZERTY 'A' (vk=0x41, scan=0x10) must swallow and emit physical "KeyQ" on both down and up.
+        assert_eq!(
+            f.process_key(0xA0, 0x2A, 0, 0, true, true),
+            (true, Some(("ShiftLeft", false, MOD_LSHIFT)))
+        );
+        assert_eq!(
+            f.process_key(0x41, 0x10, 0, 0, true, true),
+            (true, Some(("KeyQ", false, MOD_LSHIFT)))
+        );
+        // Drain on focus loss must release the exact physical "KeyQ" (not "KeyA").
+        let drained = f.drain_swallowed_releases();
+        assert!(drained.iter().any(|(code, _)| *code == "KeyQ"));
+        assert!(!drained.iter().any(|(code, _)| *code == "KeyA"));
+
+        // Shift + AZERTY '§' (VK_OEM_8 = 0xDF, scan = 0x35) must not be dropped.
+        assert_eq!(
+            f.process_key(0xA0, 0x2A, 0, 0, true, true),
+            (true, Some(("ShiftLeft", false, MOD_LSHIFT)))
+        );
+        assert_eq!(
+            f.process_key(0xDF, 0x35, 0, 0, true, true),
+            (true, Some(("Slash", false, MOD_LSHIFT)))
+        );
+        assert_eq!(
+            f.process_key(0xDF, 0x35, 0, 0, false, true),
+            (true, Some(("Slash", false, MOD_LSHIFT)))
+        );
     }
 
 }

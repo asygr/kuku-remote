@@ -17606,16 +17606,16 @@ fn dispatch_input_inner(
                     for &(mod_vk, mod_hid) in &transient {
                         batch.push(make_vk_input(mod_vk, mod_hid, true));
                     }
-                    batch.push(make_vk_input(vk, *usb_hid_usage, true));
+                    batch.push(make_hid_key_input(vk, *usb_hid_usage, true));
                     for &(mod_vk, mod_hid) in transient.iter().rev() {
                         batch.push(make_vk_input(mod_vk, mod_hid, false));
                     }
                     send_inputs(&batch)
                 } else if !batch.is_empty() {
-                    batch.push(make_vk_input(vk, *usb_hid_usage, *pressed));
+                    batch.push(make_hid_key_input(vk, *usb_hid_usage, *pressed));
                     send_inputs(&batch)
                 } else {
-                    send_inputs(&[make_vk_input(vk, *usb_hid_usage, *pressed)])
+                    send_inputs(&[make_hid_key_input(vk, *usb_hid_usage, *pressed)])
                 };
                 if ok {
                     if *pressed {
@@ -18760,6 +18760,76 @@ fn make_vk_input(vk: u16, hid_usage: u16, pressed: bool) -> INPUT {
             ki: KEYBDINPUT {
                 w_vk,
                 w_scan: scan,
+                dw_flags,
+                time: 0,
+                dw_extra_info: crate::desktop_host::KUKU_SYNTHETIC_WIN_EXTRA_INFO,
+            },
+        },
+    }
+}
+
+/// Builds a Windows `KEYBDINPUT` for a remote `KrpInputPacket::HidKey` event.
+///
+/// For layout-dependent physical keys (`A..Z`, `1..0`, OEM punctuation, ISO `IntlBackslash`),
+/// translates the physical USB HID usage directly to its canonical IBM PS/2 Set-1 hardware
+/// scancode and injects with `KEYEVENTF_SCANCODE` so Windows maps the physical key through
+/// the foreground window's active keyboard layout (e.g. French AZERTY, German QWERTZ, Dvorak)
+/// rather than forcing US-QWERTY virtual keys (GitHub #144). Layout-independent keys (modifiers,
+/// numpad, navigation, function, media, lock keys) continue using `make_vk_input`.
+fn make_hid_key_input(fallback_vk: u16, hid_usage: u16, pressed: bool) -> INPUT {
+    const MAPVK_VSC_TO_VK: u32 = 1;
+    const MAPVK_VSC_TO_VK_EX: u32 = 3;
+    let Some(phys_scan) = super::hid_usage_to_windows_layout_scancode(hid_usage) else {
+        return make_vk_input(fallback_vk, hid_usage, pressed);
+    };
+    let layout_vk = unsafe {
+        let fg = GetForegroundWindow();
+        let mut gti: GUITHREADINFO = zeroed();
+        gti.cb_size = size_of::<GUITHREADINFO>() as u32;
+        let layout_hwnd = if GetGUIThreadInfo(0, &mut gti) != 0 && !gti.hwnd_focus.is_null() {
+            gti.hwnd_focus
+        } else {
+            fg
+        };
+        let target_hkl = foreground_keyboard_layout(layout_hwnd);
+        let ex = if !target_hkl.is_null() {
+            MapVirtualKeyExW(u32::from(phys_scan), MAPVK_VSC_TO_VK_EX, target_hkl)
+        } else {
+            0
+        };
+        if ex != 0 {
+            ex as u16
+        } else {
+            let legacy = if !target_hkl.is_null() {
+                MapVirtualKeyExW(u32::from(phys_scan), MAPVK_VSC_TO_VK, target_hkl)
+            } else {
+                0
+            };
+            if legacy != 0 {
+                legacy as u16
+            } else {
+                let ex_default = MapVirtualKeyW(u32::from(phys_scan), MAPVK_VSC_TO_VK_EX);
+                if ex_default != 0 {
+                    ex_default as u16
+                } else {
+                    MapVirtualKeyW(u32::from(phys_scan), MAPVK_VSC_TO_VK) as u16
+                }
+            }
+        }
+    };
+    let (w_vk, w_scan) = super::resolve_windows_hid_key_spec(hid_usage, fallback_vk, layout_vk)
+        .unwrap_or((fallback_vk, phys_scan));
+    let dw_flags = if pressed {
+        KEYEVENTF_SCANCODE
+    } else {
+        KEYEVENTF_KEYUP | KEYEVENTF_SCANCODE
+    };
+    INPUT {
+        r#type: INPUT_KEYBOARD,
+        u: INPUT_UNION {
+            ki: KEYBDINPUT {
+                w_vk,
+                w_scan,
                 dw_flags,
                 time: 0,
                 dw_extra_info: crate::desktop_host::KUKU_SYNTHETIC_WIN_EXTRA_INFO,

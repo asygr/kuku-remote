@@ -11,7 +11,7 @@
     "kukuvm/kuku-apk",
     "kukuvm/kuku-gfx"
   ],
-  "manifestHash": "c47869fad00e948519ed01357e0d8fd89f38a7973e85b8edc7a4a4ca7d4546fc",
+  "manifestHash": "c86e252df1cf9acfd1d74623d3d734dda6b5c829c4a3ed64724249198e82c2aa",
   "count": 16,
   "contributors": [
     {
@@ -53,6 +53,24 @@
       ]
     },
     {
+      "githubLogin": "star2000",
+      "githubId": 42126168,
+      "profileUrl": "https://github.com/star2000",
+      "avatarUrl": "https://avatars.githubusercontent.com/u/42126168?v=4&s=96",
+      "prCount": 4,
+      "repos": [
+        "kukuvm/kuku-remote"
+      ],
+      "firstContributionAt": "2027-01-01T07:11:17Z",
+      "source": "github_pr",
+      "prNumbers": [
+        "#139",
+        "#140",
+        "#141",
+        "#143"
+      ]
+    },
+    {
       "githubLogin": "Ryan119911",
       "githubId": 94781150,
       "profileUrl": "https://github.com/Ryan119911",
@@ -67,23 +85,6 @@
         "#76",
         "#115",
         "#121"
-      ]
-    },
-    {
-      "githubLogin": "star2000",
-      "githubId": 42126168,
-      "profileUrl": "https://github.com/star2000",
-      "avatarUrl": "https://avatars.githubusercontent.com/u/42126168?v=4&s=96",
-      "prCount": 3,
-      "repos": [
-        "kukuvm/kuku-remote"
-      ],
-      "firstContributionAt": "2027-01-01T07:11:17Z",
-      "source": "github_pr",
-      "prNumbers": [
-        "#139",
-        "#140",
-        "#141"
       ]
     },
     {

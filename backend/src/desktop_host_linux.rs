@@ -1043,6 +1043,26 @@ pub fn hid_usage_to_linux_evdev_keycode(usage: u16) -> Option<u16> {
     Some(ev)
 }
 
+/// Resolves an X11 physical keycode (`evdev + 8`) from a USB HID Usage when the X11 server uses
+/// standard Linux `evdev` XKB keycodes.
+///
+/// Using physical keycodes instead of US-QWERTY `XKeysymToKeycode` ensures non-QWERTY X11
+/// layouts (such as French ISO AZERTY or German QWERTZ) receive the exact physical key
+/// position matching Wayland / `/dev/uinput` / macOS / Windows (GitHub #144).
+#[cfg(any(target_os = "linux", test))]
+pub fn resolve_x11_evdev_hid_keycode(uses_evdev_keycodes: bool, usb_hid_usage: u16) -> Option<u32> {
+    if !uses_evdev_keycodes {
+        return None;
+    }
+    let ev = hid_usage_to_linux_evdev_keycode(usb_hid_usage)?;
+    let x11_kc = u32::from(ev) + 8;
+    if (8..=255).contains(&x11_kc) {
+        Some(x11_kc)
+    } else {
+        None
+    }
+}
+
 /// Maps printable ASCII characters & control chars to `(evdev_keycode, needs_shift)` so
 /// `TextCommit` can inject ASCII text directly through `/dev/uinput` without external tools.
 #[cfg(any(target_os = "linux", test))]
@@ -6484,6 +6504,7 @@ struct X11InputConn {
     xtst: &'static XTestLib,
     dpy: *mut c_void,
     root: c_ulong,
+    uses_evdev_keycodes: bool,
 }
 
 #[cfg(target_os = "linux")]
@@ -6503,7 +6524,12 @@ impl X11InputConn {
             let ok = (xtst.query_extension)(dpy, &mut ev_b, &mut err_b, &mut maj, &mut min) != 0;
             let scr = (x11.default_screen)(dpy);
             let root = (x11.root_window)(dpy, scr);
-            (ok, root)
+            // Probe whether this Xorg server uses standard Linux `evdev` keycodes (`evdev + 8`):
+            // Return = KEY_ENTER(28)+8=36, Escape = KEY_ESC(1)+8=9, Space = KEY_SPACE(57)+8=65.
+            let uses_evdev = (x11.keysym_to_keycode)(dpy, 0xFF0D) == 36
+                && (x11.keysym_to_keycode)(dpy, 0xFF1B) == 9
+                && (x11.keysym_to_keycode)(dpy, 0x0020) == 65;
+            (ok, root, uses_evdev)
         });
         if !root_and_ok.0 || had_err {
             unsafe {
@@ -6516,6 +6542,7 @@ impl X11InputConn {
             xtst,
             dpy,
             root: root_and_ok.1,
+            uses_evdev_keycodes: root_and_ok.2,
         })
     }
 
@@ -6562,10 +6589,15 @@ impl X11InputConn {
         None
     }
 
-    fn send_key_sym(&self, keysym: u32, pressed: bool) -> bool {
-        let Some(kc) = self.resolve_keycode(keysym) else {
-            return false;
-        };
+    fn resolve_hid_keycode(&self, usb_hid_usage: u16) -> Option<c_uint> {
+        if let Some(kc) = resolve_x11_evdev_hid_keycode(self.uses_evdev_keycodes, usb_hid_usage) {
+            return Some(kc as c_uint);
+        }
+        let keysym = hid_usage_to_x11_keysym(usb_hid_usage)?;
+        self.resolve_keycode(keysym)
+    }
+
+    fn send_key_code(&self, kc: c_uint, pressed: bool) -> bool {
         let (_, had_err) = self.x11.with_error_trap(|| unsafe {
             let _ = (self.xtst.fake_key)(self.dpy, kc, c_int::from(pressed), 0);
             let _ = (self.x11.flush)(self.dpy);
@@ -8058,37 +8090,39 @@ fn try_dispatch_via_xtest(
             modifiers,
             ..
         } => {
-            let Some(keysym) = hid_usage_to_x11_keysym(*usb_hid_usage) else {
+            if hid_usage_to_linux_evdev_keycode(*usb_hid_usage).is_none()
+                && hid_usage_to_x11_keysym(*usb_hid_usage).is_none()
+            {
                 return true;
-            };
+            }
             let transient_mask = if *pressed && !(0xE0..=0xE7).contains(usb_hid_usage) {
                 *modifiers & !state.held_modifier_mask
             } else {
                 0
             };
             with_xtest_conn(|conn| {
+                let Some(main_kc) = conn.resolve_hid_keycode(*usb_hid_usage) else {
+                    return Err(());
+                };
                 if transient_mask != 0 {
-                    const X11_MODS: [(u8, u32); 8] = [
-                        (0x01, 0xFFE3),
-                        (0x02, 0xFFE1),
-                        (0x04, 0xFFE9),
-                        (0x08, 0xFFEB),
-                        (0x10, 0xFFE4),
-                        (0x20, 0xFFE2),
-                        (0x40, 0xFFEA),
-                        (0x80, 0xFFEC),
+                    const X11_MODS: [(u8, u16); 8] = [
+                        (0x01, 0xE0),
+                        (0x02, 0xE1),
+                        (0x04, 0xE2),
+                        (0x08, 0xE3),
+                        (0x10, 0xE4),
+                        (0x20, 0xE5),
+                        (0x40, 0xE6),
+                        (0x80, 0xE7),
                     ];
                     let mut mod_kcs = Vec::with_capacity(4);
-                    for &(bit, ks) in &X11_MODS {
+                    for &(bit, mod_hid) in &X11_MODS {
                         if (transient_mask & bit) != 0
-                            && let Some(kc) = conn.resolve_keycode(ks)
+                            && let Some(kc) = conn.resolve_hid_keycode(mod_hid)
                         {
                             mod_kcs.push(kc);
                         }
                     }
-                    let Some(main_kc) = conn.resolve_keycode(keysym) else {
-                        return Err(());
-                    };
                     let (_, had_err) = conn.x11.with_error_trap(|| unsafe {
                         for &kc in &mod_kcs {
                             let _ = (conn.xtst.fake_key)(conn.dpy, kc, 1, 0);
@@ -8100,7 +8134,7 @@ fn try_dispatch_via_xtest(
                         let _ = (conn.x11.flush)(conn.dpy);
                     });
                     if had_err { Err(()) } else { Ok(()) }
-                } else if conn.send_key_sym(keysym, *pressed) {
+                } else if conn.send_key_code(main_kc, *pressed) {
                     Ok(())
                 } else {
                     Err(())
@@ -12634,6 +12668,11 @@ VIRTUAL1 connected 1600x900+2560+0 (normal)
         assert_eq!(hid_usage_to_linux_evdev_keycode(0x04), Some(30)); // KEY_A
         assert_eq!(hid_usage_to_linux_evdev_keycode(0x28), Some(28)); // KEY_ENTER
         assert_eq!(hid_usage_to_linux_evdev_keycode(0xE3), Some(125)); // KEY_LEFTMETA
+        // GitHub #144: X11 evdev physical keycode resolution (evdev + 8) preserves AZERTY/ISO layouts
+        assert_eq!(resolve_x11_evdev_hid_keycode(true, 0x14), Some(24)); // KEY_Q(16)+8 -> AZERTY 'a'
+        assert_eq!(resolve_x11_evdev_hid_keycode(true, 0x04), Some(38)); // KEY_A(30)+8 -> AZERTY 'q'
+        assert_eq!(resolve_x11_evdev_hid_keycode(true, 0x64), Some(94)); // KEY_102ND(86)+8 -> '<'/'>'
+        assert_eq!(resolve_x11_evdev_hid_keycode(false, 0x14), None); // non-evdev falls back to keysym
 
         assert_eq!(ascii_char_to_x11_keysym('A'), Some((b'a' as u32, true)));
         assert_eq!(ascii_char_to_x11_keysym('@'), Some((b'2' as u32, true)));

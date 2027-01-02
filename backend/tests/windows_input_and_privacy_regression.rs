@@ -237,3 +237,59 @@ fn fb_9840b0dc_service_ctl_rejection_frame_rdp_uac_helper_and_self_heal_regressi
         "fb_9840b0dc regression: apply_windows_service_install_elevated_opt must not silently return Ok when service fails to start"
     );
 }
+
+#[test]
+fn github_144_azerty_iso_physical_scancode_input_regression() {
+    use kuku_remote_backend::desktop_host::{
+        hid_usage_to_macos_keycode, hid_usage_to_windows_layout_scancode,
+        resolve_windows_hid_key_spec,
+    };
+
+    // 1. Canonical IBM PS/2 Set-1 physical scancode contract for AZERTY/ISO keys.
+    assert_eq!(hid_usage_to_windows_layout_scancode(0x14), Some(0x10)); // KeyQ -> AZERTY A
+    assert_eq!(hid_usage_to_windows_layout_scancode(0x04), Some(0x1E)); // KeyA -> AZERTY Q
+    assert_eq!(hid_usage_to_windows_layout_scancode(0x1A), Some(0x11)); // KeyW -> AZERTY Z
+    assert_eq!(hid_usage_to_windows_layout_scancode(0x1D), Some(0x2C)); // KeyZ -> AZERTY W
+    assert_eq!(hid_usage_to_windows_layout_scancode(0x33), Some(0x27)); // Semicolon -> AZERTY M
+    assert_eq!(hid_usage_to_windows_layout_scancode(0x10), Some(0x32)); // KeyM -> AZERTY ,/?
+    assert_eq!(hid_usage_to_windows_layout_scancode(0x38), Some(0x35)); // Slash -> AZERTY !/§
+    assert_eq!(hid_usage_to_windows_layout_scancode(0x64), Some(0x56)); // IntlBackslash -> </ >
+    assert_eq!(resolve_windows_hid_key_spec(0x14, 0x51, 0x41), Some((0x41, 0x10)));
+
+    // 2. macOS ISO 102nd key (`IntlBackslash`, HID 0x64) & Non-US '#' (0x32) mapping.
+    assert_eq!(hid_usage_to_macos_keycode(0x64), Some(0x0A));
+    assert_eq!(hid_usage_to_macos_keycode(0x32), Some(0x2A));
+
+    // 3. Source invariants across Windows host, Linux X11 host, and Windows WH_KEYBOARD_LL hooks.
+    let root = repo_root();
+    let win_host = fs::read_to_string(root.join("kuku-remote/backend/src/desktop_host_windows.rs"))
+        .expect("read desktop_host_windows.rs");
+    assert!(
+        win_host.contains("fn make_hid_key_input(")
+            && win_host.contains("hid_usage_to_windows_layout_scancode(hid_usage)")
+            && win_host.contains("MAPVK_VSC_TO_VK_EX"),
+        "GitHub #144 regression: Windows HidKey injection must translate layout-dependent keys via physical PS/2 Set-1 scancode + KEYEVENTF_SCANCODE"
+    );
+
+    let linux_host = fs::read_to_string(root.join("kuku-remote/backend/src/desktop_host_linux.rs"))
+        .expect("read desktop_host_linux.rs");
+    assert!(
+        linux_host.contains("resolve_x11_evdev_hid_keycode")
+            && linux_host.contains("resolve_hid_keycode("),
+        "GitHub #144 regression: Linux X11 XTest must prefer physical evdev keycodes (evdev + 8) over US-QWERTY keysyms"
+    );
+
+    let tauri_hook = fs::read_to_string(root.join("kuku-remote/src-tauri/src/system_key_hook.rs"))
+        .expect("read system_key_hook.rs");
+    assert!(
+        tauri_hook.contains("win32_scancode_to_dom_code(scan_code, flags)"),
+        "GitHub #144 regression: Windows WH_KEYBOARD_LL hook must map physical scan_code before layout-dependent vk_code"
+    );
+
+    let lite_hook = fs::read_to_string(root.join("kuku-remote/src-lite/src/win_key_hook.rs"))
+        .expect("read src-lite/src/win_key_hook.rs");
+    assert!(
+        lite_hook.contains("win32_scancode_to_hid_usage(scan_code, flags)"),
+        "GitHub #144 regression: Lite Windows WH_KEYBOARD_LL hook must map physical scan_code before layout-dependent vk_code"
+    );
+}

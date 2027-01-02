@@ -800,3 +800,47 @@ export function projectStageBoxToOverlayLocal(
     height: target.height,
   };
 }
+
+export interface ViewportPointerState {
+  lastX: number;
+  lastY: number;
+  startX: number;
+  startY: number;
+  allowCameraDrag: boolean;
+  forwardDirectTouch: boolean;
+  forwardDirectTap: boolean;
+  dragged: boolean;
+}
+
+export const VIEWPORT_CAMERA_DRAG_THRESHOLD_PX = 6;
+
+/**
+ * Advances camera-drag tracking for an active viewport-zone pointer (`docs/36`).
+ * Returns `null` when camera drag is disabled, movement stays within the `6px` tap slop
+ * threshold, or the event is a cancel/capture-loss (`pointercancel` / `lostpointercapture`,
+ * whose coordinates may reset to `(0, 0)` on WebKit/mobile browsers and must never trigger
+ * an unintended camera flick).
+ */
+export function advanceViewportCameraDrag(
+  vp: ViewportPointerState,
+  clientX: number,
+  clientY: number,
+  eventType: string
+): { rawDx: number; rawDy: number } | null {
+  if (!vp.allowCameraDrag) return null;
+  if (eventType === "pointercancel" || eventType === "lostpointercapture") {
+    return null;
+  }
+  const rawDx = clientX - vp.lastX;
+  const rawDy = clientY - vp.lastY;
+  if (
+    !vp.dragged &&
+    Math.hypot(clientX - vp.startX, clientY - vp.startY) <= VIEWPORT_CAMERA_DRAG_THRESHOLD_PX
+  ) {
+    return null;
+  }
+  vp.dragged = true;
+  vp.lastX = clientX;
+  vp.lastY = clientY;
+  return { rawDx, rawDy };
+}
